@@ -4,6 +4,10 @@ import { supabase } from '../lib/supabaseClient';
 import { expectRows } from '../lib/db';
 import { calculatePaidHours } from '../lib/hours';
 
+const SHIFT_END_HOUR = 16;
+const SHIFT_END_MINUTE = 30;
+const AUTO_CLOSE_BUFFER_MINUTES = 5;
+
 export default function TimeClock({ employee, scheduledShift }) {
   const [isClockedIn, setIsClockedIn] = useState(false);
   const [activeLogId, setActiveLogId] = useState(null);
@@ -83,10 +87,23 @@ export default function TimeClock({ employee, scheduledShift }) {
     }
   };
 
-  const getEightPmCutoff = (referenceDate = new Date()) => {
-    const cutoff = new Date(referenceDate);
-    cutoff.setHours(20, 0, 0, 0); // 8:00:00 PM cutoff
-    return cutoff;
+  // Shifts finish at 4:30 PM. Someone who forgets to clock out gets a 5 minute
+  // buffer: the system closes the shift at 4:35 PM but records the end as 4:30 PM.
+  const getShiftEnd = (referenceDate = new Date()) => {
+    const end = new Date(referenceDate);
+    end.setHours(SHIFT_END_HOUR, SHIFT_END_MINUTE, 0, 0);
+    return end;
+  };
+
+  // A shift that starts after 4:30 PM (late start, catch-up) is never auto-closed,
+  // because its 4:30 PM end would be before it began and it would get zero hours.
+  // The employee clocks out themselves, and managers see it flagged after 12 hours.
+  const startedAfterShiftEnd = (clockIn) => new Date(clockIn) >= getShiftEnd(clockIn);
+
+  const getAutoCloseTime = (referenceDate = new Date()) => {
+    const close = getShiftEnd(referenceDate);
+    close.setMinutes(close.getMinutes() + AUTO_CLOSE_BUFFER_MINUTES);
+    return close;
   };
 
   const checkActiveShift = async () => {
@@ -106,13 +123,14 @@ export default function TimeClock({ employee, scheduledShift }) {
       if (data) {
         const startTime = new Date(data.clock_in);
         const now = new Date();
-        const startEightPm = getEightPmCutoff(startTime);
+        const shiftEnd = getShiftEnd(startTime);
+        const autoCloseAt = getAutoCloseTime(startTime);
 
         const isFromPreviousDay = startTime.toDateString() !== now.toDateString();
-        const isPastEightPm = now > startEightPm;
+        const isPastAutoClose = now > autoCloseAt;
 
-        if (isFromPreviousDay || isPastEightPm) {
-          const autoClockOutTime = startEightPm;
+        if (!startedAfterShiftEnd(startTime) && (isFromPreviousDay || isPastAutoClose)) {
+          const autoClockOutTime = shiftEnd;
           const paidHours = calculatePaidHours(
             startTime, 
             autoClockOutTime, 
@@ -133,7 +151,7 @@ export default function TimeClock({ employee, scheduledShift }) {
           );
 
           setMsg({
-            text: `⚠️ Previous shift forgot to clock out! Automatically closed at 8:00 PM. Your manager will review it.`,
+            text: `⚠️ Previous shift forgot to clock out! Automatically closed at 4:30 PM. Your manager will review it.`,
             isError: false,
           });
 
@@ -164,11 +182,11 @@ export default function TimeClock({ employee, scheduledShift }) {
     if (isClockedIn && clockInTime) {
       timer = setInterval(() => {
         const now = new Date();
-        const eightPmCutoff = getEightPmCutoff(new Date(clockInTime));
+        const autoCloseAt = getAutoCloseTime(new Date(clockInTime));
 
-        if (now >= eightPmCutoff) {
+        if (now >= autoCloseAt && !startedAfterShiftEnd(clockInTime)) {
           clearInterval(timer);
-          triggerEightPmAutoClockOut();
+          triggerAutoClockOut();
           return;
         }
 
@@ -181,10 +199,10 @@ export default function TimeClock({ employee, scheduledShift }) {
     return () => clearInterval(timer);
   }, [isClockedIn, clockInTime]);
 
-  const triggerEightPmAutoClockOut = async () => {
+  const triggerAutoClockOut = async () => {
     setLoading(true);
-    const eightPmCutoff = getEightPmCutoff(new Date(clockInTime));
-    const paidHours = calculatePaidHours(clockInTime, eightPmCutoff, hasNoBreak, containerType);
+    const shiftEnd = getShiftEnd(new Date(clockInTime));
+    const paidHours = calculatePaidHours(clockInTime, shiftEnd, hasNoBreak, containerType);
 
     try {
       if (activeLogId) {
@@ -192,19 +210,19 @@ export default function TimeClock({ employee, scheduledShift }) {
           supabase
             .from('time_logs')
             .update({
-              clock_out: eightPmCutoff.toISOString(),
+              clock_out: shiftEnd.toISOString(),
               no_break: hasNoBreak,
               container_type: containerType,
               total_hours: parseFloat(paidHours),
               status: 'Auto Clocked Out (System)'
             })
             .eq('id', activeLogId),
-          'close your shift at the 8 PM cutoff'
+          'close your shift at 4:30 PM'
         );
       }
 
       setMsg({
-        text: `8:00 PM shift cutoff reached! Automatically clocked out.`,
+        text: `You forgot to clock out, so your shift was closed at 4:30 PM. Your manager will review it.`,
         isError: false,
       });
 
@@ -375,9 +393,9 @@ export default function TimeClock({ employee, scheduledShift }) {
     let actualClockOutDate = new Date();
     const actualClockInDate = clockInTime || new Date(actualClockOutDate.getTime() - elapsedSeconds * 1000);
 
-    const eightPmCutoff = getEightPmCutoff(actualClockInDate);
-    if (actualClockOutDate > eightPmCutoff) {
-      actualClockOutDate = eightPmCutoff;
+    const shiftEnd = getShiftEnd(actualClockInDate);
+    if (!startedAfterShiftEnd(actualClockInDate) && actualClockOutDate > shiftEnd) {
+      actualClockOutDate = shiftEnd; // pay stops at 4:30 PM
     }
 
     const today = new Date();
@@ -469,7 +487,7 @@ export default function TimeClock({ employee, scheduledShift }) {
         {isClockedIn && (
           <>
             <div className="rt-elapsed">{formatTimer(elapsedSeconds)}</div>
-            <div className="rt-cutoff">Shifts close automatically at 8:00 PM</div>
+            <div className="rt-cutoff">Shifts end at 4:30 PM. Forgot to clock out? It closes at 4:35 PM and records 4:30 PM.</div>
           </>
         )}
       </div>

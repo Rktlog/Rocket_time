@@ -324,7 +324,7 @@ export default function DepartmentTimeLogsView({ department, currentUser }) {
       {attentionTotal > 0 && (
         <div style={{ padding: '10px 12px', borderRadius: '8px', fontSize: '12px', marginBottom: '14px', backgroundColor: '#fffbeb', color: '#92400e', border: '1px solid #fcd34d' }}>
           ⚠️ <strong>{attentionTotal} shift{attentionTotal === 1 ? '' : 's'} need{attentionTotal === 1 ? 's' : ''} checking.</strong>{' '}
-          Someone forgot to clock out, so the system closed the shift at 8 PM or it is still open.
+          Someone forgot to clock out, so the system closed the shift at 4:30 PM, or it is still open.
           Open the employee, fix the clock-out time with Edit, then approve it.
         </div>
       )}
